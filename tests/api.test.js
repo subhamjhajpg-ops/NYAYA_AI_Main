@@ -1,0 +1,25 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+const port=5198, base=`http://127.0.0.1:${port}`;let child, health, sample, summaries={}, cookie="", dir;
+async function req(path, data){return fetch(base+path,data===undefined?{headers:{Cookie:cookie}}:{method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify(data)});}
+async function post(path,data){const r=await req(path,data);assert.equal(r.status,200,await r.clone().text());return r.json();}
+before(async()=>{dir=await mkdtemp(path.join(os.tmpdir(),'nyaya-test-'));child=spawn(process.execPath,['server/index.js'],{env:{...process.env,NYAYA_AUTH_DIR:dir,PORT:String(port),GEMINI_API_KEY:'',PUBLIC_BASE_URL:''},stdio:'ignore'});for(let i=0;i<100;i++){try{const r=await req('/login');if(r.ok)break;}catch{}await new Promise(r=>setTimeout(r,100));}const signup=await req('/api/auth/signup',{name:'Test Account',email:'test@example.com',password:'test-password-123'});assert.equal(signup.status,200,await signup.clone().text());cookie=signup.headers.get('set-cookie').split(';')[0];health=await (await req('/api/health')).json();assert.ok(health?.ok);sample=(await (await req('/api/sample')).json()).source;});
+after(async()=>{child?.kill();if(dir)await rm(dir,{recursive:true,force:true});});
+test('static UI and health routes',async()=>{assert.equal((await req('/')).status,200);assert.match(await(await req('/app.js')).text(),/Generate audio & QR/);assert.equal(health.aiConfigured,false);});
+test('fictional sample simplification and translation in all three languages',async()=>{for(const l of ['en','bn','hi']){const j=await post('/api/simplify',{text:sample,language:l});summaries[l]=j.result;assert.match(j.result,/DEMO-2026-01/);assert.match(j.mode,/offline/);}const j=await post('/api/translate',{text:summaries.en,language:'bn'});assert.equal(j.result,summaries.bn);assert.notEqual(summaries.en,summaries.bn);assert.notEqual(summaries.en,summaries.hi);});
+test('sample Q&A returns hearing and refuses unsupported query',async()=>{const j=await post('/api/ask',{text:sample,language:'en',question:'When is the hearing?'});assert.match(j.result,/15 December 2026/);const k=await post('/api/ask',{text:sample,language:'en',question:'What is the judge’s favourite colour?'});assert.match(k.result,/cannot answer/);});
+test('real sample WAV, audio-player link, QR SVG and revocation for all languages',async()=>{for(const l of ['en','bn','hi']){const s=(await post('/api/simplify',{text:sample,language:l})).result;const a=await post('/api/audio',{text:s,language:l,consent:true});const wave=Buffer.from(await (await req(a.audio)).arrayBuffer());assert.equal(wave.subarray(0,4).toString(),'RIFF');assert.equal(wave.subarray(8,12).toString(),'WAVE');assert.ok(wave.length>10000);assert.match(await(await req(a.player)).text(),/<audio controls/);assert.match(await(await req(a.qr)).text(),/<svg/);assert.ok(a.link.endsWith(a.player));await post('/api/revoke',{id:a.id});assert.equal((await req(a.audio)).status,404);}});
+test('validation and missing API key produce actionable errors',async()=>{assert.equal((await req('/api/audio',{text:'Test',language:'en'})).status,400);assert.equal((await req('/api/simplify',{text:'Example legal document',language:'en',consent:true})).status,503);assert.equal((await req('/api/simplify',{text:sample,language:'fr'})).status,400);});
+test('non-object JSON is rejected as a bad request',async()=>{
+ for(const body of ['null','[]','"text"']){
+  const response=await fetch(base+'/api/simplify',{method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json'},body});
+  assert.equal(response.status,400);
+  assert.equal((await response.json()).error,'Expected a JSON object.');
+ }
+});
+test('digital PDF, image and scanned PDF extraction',async t=>{for(const [f,kind,cap] of [['sample.pdf','pdf','pdf'],['sample-scan.png','png','ocr'],['sample-scanned.pdf','pdf','ocr']]){if(!health.capabilities[cap]||(kind==='pdf'&&(!health.capabilities.pdf||!health.capabilities.render))){t.diagnostic(`Skipped ${f}: optional native tool unavailable`);continue;}const r=await fetch(base+`/api/extract?kind=${kind}&lang=eng`,{method:'POST',headers:{Cookie:cookie},body:await readFile('demo/'+f)});assert.equal(r.status,200,await r.clone().text());const j=await r.json();assert.match(j.text,/DEMO-2026-01/);assert.match(j.text,/15 December 2026/);}});
+test('arbitrary text produces a real WAV using local TTS',async t=>{if(!health.capabilities.tts){t.skip('Optional eSpeak not installed');return;}for(const [language,text] of [['en','This is an audio test.'],['bn','এটি একটি পরীক্ষামূলক অডিও।'],['hi','यह एक ऑडियो परीक्षण है।']]){const a=await post('/api/audio',{language,text,consent:true});const b=Buffer.from(await(await req(a.audio)).arrayBuffer());assert.equal(b.subarray(0,4).toString(),'RIFF');assert.ok(b.length>1000);}});

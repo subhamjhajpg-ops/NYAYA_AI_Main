@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: nyaya-ai
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    disk:
+      name: nyaya-accounts
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NYAYA_HOSTED
+        value: "true"
+      - key: NYAYA_AUTH_DIR
+        value: /var/data/accounts
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: NYAYA_SIGNUP_CODE
+        generateValue: true

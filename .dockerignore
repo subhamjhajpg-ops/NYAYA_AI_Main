@@ -1,0 +1,5 @@
+.git
+.env*
+.nyaya-data
+node_modules
+*.log
