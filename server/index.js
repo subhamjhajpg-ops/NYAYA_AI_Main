@@ -51,7 +51,7 @@ async function ai(prompt,input){
  try{
   const url=`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const signal=AbortSignal.timeout(45000);
-  const options={method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':apiKey},body:JSON.stringify({systemInstruction:{parts:[{text:prompt}]},contents:[{role:'user',parts:[{text:JSON.stringify(input)}]}],generationConfig:{temperature:0.2,maxOutputTokens:8192}}),signal};
+  const options={method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':apiKey},body:JSON.stringify({systemInstruction:{parts:[{text:prompt}]},contents:[{role:'user',parts:[{text:JSON.stringify(input)}]}],generationConfig:{maxOutputTokens:8192}}),signal};
   response=await fetch(url,options);
   if(response.status===503){
    await response.body?.cancel();
@@ -67,7 +67,15 @@ async function ai(prompt,input){
  }
  if(!response.ok){
   const code=response.status;
-  const invalidKey=data?.error?.details?.some(detail=>detail.reason==='API_KEY_INVALID');
+  const upstream=data?.error;
+  const details=Array.isArray(upstream?.details)?upstream.details:[];
+  const message=typeof upstream?.message==='string'?upstream.message:'';
+  const invalidKey=details.some(detail=>detail?.reason==='API_KEY_INVALID')||/api key not valid|api key was reported as leaked/i.test(message);
+  if(code===400&&upstream?.status==='FAILED_PRECONDITION'){
+   if(/location|region|country/i.test(message))throw err(502,'Gemini rejected the server location or free-tier access (FAILED_PRECONDITION). Check the Render region and the project tier in Google AI Studio.');
+   throw err(502,'Gemini project requirements are not met (FAILED_PRECONDITION). Check the project status in Google AI Studio.');
+  }
+  if(code===400&&!invalidKey&&upstream?.status==='INVALID_ARGUMENT')throw err(502,'Gemini rejected the request parameters (INVALID_ARGUMENT). Test with a short fictional document and verify GEMINI_MODEL in Render.');
   if(invalidKey||code===401||code===403)throw err(502,'Gemini rejected the key or access. Check your key in AI Studio.');
   if(code===429)throw err(429,'Gemini quota or rate limit reached. Try later or check your account.');
   if(code===404)throw err(502,'Gemini model unavailable for this account. Update GEMINI_MODEL in .env and restart.');
